@@ -19,6 +19,7 @@ float max_voltage;
 
 // タイマ割り込み用
 hw_timer_t *timer = NULL;
+bool timer_flag;
 
 
 
@@ -27,33 +28,34 @@ void drawRunningScreen();
 void drawStopScreen();
 float ReadVoltage();
 void IRAM_ATTR onTimer();
+void drawGraph();
+void setupRunningScreen();
 
 void setup() {
   M5.begin();
   M5.Power.begin();
 
-  // PWM用設定
+  /* PWM用設定 ----------------------------------------------------*/
   pinMode(pwmPin, OUTPUT);
   ledcSetup(ledChannel, freq, resolution); // 0ch, 25kHz, 8bit
   ledcAttachPin(pwmPin, 0);
 
-  // DAC用設定
+  /* DAC用設定 ----------------------------------------------------*/
   pinMode(26, OUTPUT);
 
-  // ADC用設定
+  /* ADC用設定 ----------------------------------------------------*/
   // ADCの分解能を設定 (ESP32は12bitなので0-4095)
   analogReadResolution(12);
   // ADCの入力電圧範囲を設定 (ADC_11dbで最大約3.3Vまで測定可能に)
   analogSetPinAttenuation(ADC_PIN, ADC_11db);
 
-  // タイマ割り込みの設定
+  /* タイマ割り込みの設定 ------------------------------------------*/
   timer = timerBegin(0, 80, true);
   timerAttachInterrupt(timer, &onTimer, true);
   timerAlarmWrite(timer, 100000, true);
   timerAlarmEnable(timer);
 
-
-  // シリアル通信 (ボーレートは115200)
+  /* シリアル通信 (ボーレートは115200) -----------------------------*/
   Serial.begin(115200); 
   Serial.println("ADC Voltage Reader (Serial Output)");
   Serial.println("---------------------------------");
@@ -69,6 +71,7 @@ void loop() {
   switch (currentState) {
     case WAITING:
     if (M5.BtnA.wasPressed()) {
+      setupRunningScreen();
       currentState = EXPANSION;
     }
     break;
@@ -81,7 +84,8 @@ void loop() {
       ledcWrite(ledChannel, 150);
       currentState = CONTRACTION;
     }
-    delay(1000); 
+    drawGraph();
+    delay(500); 
     break;
 
     case CONTRACTION:
@@ -103,7 +107,8 @@ void loop() {
         currentState = EXPANSION;
       }
     }
-    delay(1000); 
+    drawGraph();
+    delay(500); 
     break;
 
     case STOP:
@@ -113,6 +118,14 @@ void loop() {
     break;
   }
   
+  if (timer_flag) {
+    timer_flag = false;
+
+    current_voltage = ReadVoltage();
+    if (max_voltage < current_voltage) {
+      max_voltage = current_voltage;
+    }
+  }
 }
 
 // =================================================
@@ -136,30 +149,45 @@ void drawWaitingScreen() {
   M5.Lcd.drawString("Press Button A", 160, 220);
 }
 
-
 // =================================================
-//  「実行中」画面を描画する関数
+//  グラフ画面を描画する関数
 // =================================================
-void drawRunningScreen() {
-  M5.Lcd.fillScreen(DARKCYAN); // 画面を塗りつぶす
-  M5.Lcd.setTextColor(WHITE, DARKCYAN); // 基本の文字色を設定
+// --- グラフの設定 ---
+const int GRAPH_X = 0;      // グラフ表示エリアの左上のX座標
+const int GRAPH_Y = 120;    // グラフ表示エリアの左上のY座標
+const int GRAPH_W = 320;    // グラフの幅 (M5Stackの画面幅)
+const int GRAPH_H = 120;    // グラフの高さ (画面の半分)
 
-  // 1. 「実行中」というステータス表示
-  M5.Lcd.setTextDatum(TC_DATUM); // 基準点を上部中央(Top Center)に
-  M5.Lcd.setTextFont(4);
-  M5.Lcd.drawString("RUNNING", 160, 10);
+// グラフ描画用の変数を準備
+int currentX = GRAPH_X;
+int prevY = GRAPH_Y + GRAPH_H / 2; // 最初は中央からスタート
 
-  // 2. 「cnt」というラベル表示
-  M5.Lcd.setTextDatum(TL_DATUM); // 基準点を左上(Top Left)に
-  M5.Lcd.setTextFont(4);
-  M5.Lcd.drawString("cnt:", 10, 90);
+void drawGraph() {
+  // map()関数を使って、電圧の範囲(0.0-5.0V)をグラフの高さ(GRAPH_H)の範囲に変換
+  // 画面のY座標は上が0で下が大きいので、大小関係を逆転させる (5.0V -> 0, 0.0V -> GRAPH_H)
+  int currentY = map(current_voltage * 100, 0, 500, GRAPH_Y + GRAPH_H, GRAPH_Y);
   
-  // 3. 停止方法の案内表示
-  M5.Lcd.setTextDatum(BC_DATUM); // 基準点を下部中央(Bottom Center)に
-  M5.Lcd.setTextFont(2);
-  M5.Lcd.drawString("Press Button C to stop", 160, 220);
-}
+  // 1つ前の点(currentX, prevY)から現在の点(currentX + 1, currentY)へ線を引く
+  M5.Lcd.drawLine(currentX, prevY, currentX + 1, currentY, GREEN);
 
+  // 座標の更新
+  prevY = currentY; // 現在の点を次の描画のために保存
+  currentX++;       // X座標を右へ1ピクセル移動
+
+  // スクロール処理
+  // X座標がグラフの右端に到達したら
+  if (currentX >= GRAPH_X + GRAPH_W) {
+    currentX = GRAPH_X; // X座標を左端に戻す
+    // グラフエリア全体を一度クリアする
+    M5.Lcd.fillRect(GRAPH_X, GRAPH_Y, GRAPH_W, GRAPH_H, BLACK);
+  }
+
+  // --- おまけ：現在の電圧値を画面上部に表示 ---
+  M5.Lcd.setCursor(10, 10);
+  M5.Lcd.printf("Voltage: %.3f V ", current_voltage);
+
+  M5.update();
+}
 
 // =================================================
 //  「実行中」画面を描画する関数
@@ -182,6 +210,12 @@ void drawStopScreen() {
   M5.Lcd.drawString("Press Reset Button to Restart", 160, 220);
 }
 
+void setupRunningScreen() {
+  M5.Lcd.fillScreen(BLACK);
+  // グラフエリアの枠線を描画
+  M5.Lcd.drawRect(GRAPH_X, GRAPH_Y, GRAPH_W, GRAPH_H, WHITE);
+}
+
 float ReadVoltage () {
     // 指定したピンからアナログ値を読み取る (0〜4095の範囲)
   int rawValue = analogRead(ADC_PIN);
@@ -189,18 +223,11 @@ float ReadVoltage () {
   // 読み取った値を電圧に変換する
   float voltage = rawValue * (3.0 / 4095.0) * 5.0 / 3.0;
 
-  // // シリアル表示
-  // Serial.printf("%f V\n", voltage);
-
-    // 画面に電圧を表示
-    M5.Lcd.setCursor(10, 10); // 表示位置(X, Y)を指定
-    M5.Lcd.printf("Voltage: %.3f V ", current_voltage); // 古い表示を消すため末尾にスペース
-
   return voltage;
 }
 
 // 割り込み処理
 void IRAM_ATTR onTimer()
 {
-    current_voltage = ReadVoltage();
+  timer_flag = true;
 }
