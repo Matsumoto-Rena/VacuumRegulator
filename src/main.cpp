@@ -109,7 +109,7 @@ void loop(void)
     case CONTRACTION:
       value = 0;
       cnt++;
-      if (cnt >= 10) {
+      if (cnt >= 10000) {
         phase = FINISH;
         drawFinishScreen(REASON_NORMAL); // 通常終了の画面を描画
         return; // FINISHになったのでループを抜ける
@@ -183,7 +183,7 @@ void drawFinishScreen(FinishReason reason) {
     M5.Lcd.setTextColor(TFT_YELLOW);
     M5.Lcd.drawRightString(String(cnt), 280, 140, 7);
   } else {
-    // [ここから修正] --- エラー時の表示内容 ---
+    // --- エラー時の表示内容 ---
     M5.Lcd.setTextColor(TFT_ORANGE);
     M5.Lcd.drawCentreString("Low Voltage Detected", 160, 80, 4);
 
@@ -196,6 +196,5 @@ void drawFinishScreen(FinishReason reason) {
     M5.Lcd.setTextColor(WHITE);
     M5.Lcd.drawRightString(String(cnt), 280, 120, 4);
     M5.Lcd.drawRightString(String(adc_raw), 280, 160, 4);
-    // [ここまで修正]
   }
 }
